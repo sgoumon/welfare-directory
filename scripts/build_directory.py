@@ -598,7 +598,10 @@ def fetch_institution_names(cfg, api):
 GENERIC = set("""university universitat universitaet universite universita universidad universidade uniwersytet
 of the and for de di da del della der des du la le les el y e et und institute institut instituto istituto
 national research center centre centro zentrum college school faculty department sciences science state
-hospital academy foundation agency ministry federal royal technical technology polytechnic""".split())
+hospital academy foundation agency ministry federal royal technical technology polytechnic
+degli studi studies study veterinary veterinaria veterinaire tierarztliche medicine medical medicina animal animals
+agricultural agriculture agricultura agronomic agronomy life health environment environmental natural applied
+inc ltd limited gmbh co corp corporation company group sa ag bv llc united states kingdom republic""".split())
 
 
 def _tokens(text):
@@ -607,7 +610,7 @@ def _tokens(text):
 
 def name_in_text(name, text_norm, text_tokens):
     """Does an institution name plausibly appear in an affiliation text?"""
-    n = norm_name(name)
+    n = norm_name(re.sub(r"\(.*?\)", " ", name or ""))  # "Pfizer (United States)" -> "pfizer"
     if not n:
         return False
     if len(n) >= 3 and (f" {n} " in f" {text_norm} "):
@@ -615,7 +618,9 @@ def name_in_text(name, text_norm, text_tokens):
     toks = [t for t in n.split() if t not in GENERIC and len(t) > 1]
     if not toks:
         return False
-    hits = sum(1 for t in toks if t in text_tokens)
+    def hit(t):  # tolerate endings: agricultural ~ agriculture, sciences ~ science
+        return t in text_tokens or (len(t) >= 6 and any(x[:6] == t[:6] for x in text_tokens if len(x) >= 6))
+    hits = sum(1 for t in toks if hit(t))
     return hits / len(toks) >= 0.5
 
 
@@ -625,7 +630,14 @@ ORG_WORDS = re.compile(r"universit|universidad|universidade|université|universi
                        r"organi[sz]ation|service|office|laborator|inrae|cnrs|csiro|fao|efsa|eurogroup", re.I)
 SUBUNIT = re.compile(r"^(dep(t|artment|artamento|artement)?\b|faculty|fakult|division|unit\b|section|chair|"
                      r"group\b|lab\b|laboratory of|research group|programme|program\b)", re.I)
-NOT_ORG = re.compile(r"^(independent|retired|private|self.employed|freelance|consultant|n/?a$|none$|unaffiliated)", re.I)
+NOT_ORG = re.compile(r"^(independent|retired|private|self.employed|freelance|consultant|n/?a$|none$|unaffiliated|"
+                     r"(assistant|associate|full|visiting|adjunct|emeritus)?\s*(professor|lecturer|researcher|scientist|student|"
+                     r"phd|postdoc|veterinarian|dvm|msc|bsc|head|director|chair|editor|e-?mail|email|tel|phone|fax)\b)", re.I)
+FIELD_WORDS = set("""animal animals welfare science sciences veterinary medicine behaviour behavior ethology
+husbandry production health nutrition physiology biology zoology ecology and of the in for research studies
+department departments service services unit institute centre center laboratory office division section""".split())
+COMPANY = re.compile(r"\b(gmbh|ltd|limited|inc|llc|s\.?p\.?a|s\.?a\.?|b\.?v\.?|ag|plc|pty|group|consult\w*|clinic|"
+                     r"practice|farm|farms|zoo|aquarium|sanctuary|trust|charity|network|alliance|federation|board|union)\b", re.I)
 UNI = re.compile(r"universit|universidad|universidade|uniwersytet", re.I)
 
 
@@ -646,13 +658,20 @@ def parse_raw_affiliation(raw, countries):
                 break
         if cc:
             break
-    candidates = [p for p in parts if not SUBUNIT.match(p) and not re.search(r"\d{3,}", p)]
+    candidates = [p for p in parts if not SUBUNIT.match(p) and not re.search(r"\d{3,}", p)
+                  and not re.match(r"^[a-z]", p)]  # lower-case start = a fragment, not a name
     org = (next((p for p in candidates if UNI.search(p)), None)
            or next((p for p in candidates if ORG_WORDS.search(p)), None)
            or (candidates[0] if candidates else parts[0]))
     org = re.sub(r"\s+", " ", org).strip()
     if len(org) < 3 or len(org) > 150 or org.lower() in countries or NOT_ORG.search(org):
         return None, cc
+    words = set(norm_name(org).split())
+    if words and words <= FIELD_WORDS:  # e.g. "Animal Welfare", "Veterinary Science"
+        return None, cc
+    looks_like_org = ORG_WORDS.search(org) or COMPANY.search(org)
+    if not looks_like_org and not (cc and org == parts[0]):
+        return None, cc  # keep plain names only when they lead a text that also gives a country
     return org, cc
 
 
@@ -776,8 +795,10 @@ def aggregate(cfg):
                 uni = [m for m in matches if UNI.search((details.get(m) or insts_seen.get(m) or {}).get("n") or "")]
                 out.append((uni or matches)[0])
                 continue
-            rid = "R" + hashlib.sha1(f"{norm_name(org)}|{cc}".encode()).hexdigest()[:10]
-            raw_insts.setdefault(rid, {"n": org, "c": cc})
+            rid = "R" + hashlib.sha1(norm_name(org).encode()).hexdigest()[:10]
+            ri = raw_insts.setdefault(rid, {"n": org, "c": cc})
+            if not ri["c"] and cc:
+                ri["c"] = cc
             out.append(rid)
         return list(dict.fromkeys(out))
 
@@ -840,7 +861,9 @@ def aggregate(cfg):
                             org, cc = parse_raw_affiliation(text, countries)
                             check_rows.append([w["id"], w.get("y"), (w.get("t") or "")[:150], name, orig,
                                                text, info(iid)["n"], iid, org or "", cc or ""])
-                            if override:
+                            if override or NOT_ORG.match(text.strip()):
+                                # "Independent researcher", "Retired", ...: OpenAlex's match is
+                                # always dropped, because the text names no organisation at all
                                 ids_used = [i for i in ids_used if i != iid]
                                 extra += from_raw(w["id"], orig, [text])
                 resolved = list(dict.fromkeys(resolve(ids_used) + extra))
@@ -1002,8 +1025,11 @@ def fetch_hash(cfg):
     return _hash({k: cfg.get(k) for k in FETCH_KEYS})
 
 
+DISPLAY_VERSION = 2  # raise when the script changes how the directory is assembled
+
+
 def display_hash(cfg):
-    return _hash({k: cfg.get(k) for k in DISPLAY_KEYS})
+    return _hash(dict({k: cfg.get(k) for k in DISPLAY_KEYS}, _version=DISPLAY_VERSION))
 
 
 def rules_hash(cfg):
