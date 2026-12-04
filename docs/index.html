@@ -77,15 +77,6 @@
   <div id="results"><div class="status">Loading directory…</div></div>
 
   <div class="note">
-    <p><strong>How this works.</strong> The directory is generated automatically from publication records in
-      <a href="https://openalex.org" target="_blank" rel="noopener">OpenAlex</a>. A paper counts as animal welfare research
-      if its title or abstract matches welfare-related terms: welfare phrases, "welfare" together with an animal, or welfare indicators in papers OpenAlex classifies under a welfare topic.
-      Institutions and researchers are taken from the authors' affiliations on those papers.
-      Green tags show research fields (types of welfare indicators studied), grey tags show species. Tags describe only the matching papers since 2020, not a whole career, and appear when they cover at least 5% of those papers.
-      "Papers" = number of matching papers since <span id="fromYear">2010</span>.</p>
-    <p>A researcher's <em>latest affiliation</em> is the institution on their most recent paper in the directory, so it may lag behind a recent move.
-      Researchers whose most recent paper is from elsewhere are listed under an institution as <em>earlier members</em>.</p>
-    <p>Because this is automated, some entries will be incomplete or wrong (e.g. outdated affiliations or merged names).</p>
     <p><strong>Corrections or removal:</strong> email <a id="contact" href="mailto:CONTACT_EMAIL">CONTACT_EMAIL</a>.</p>
   </div>
 </div>
@@ -142,7 +133,7 @@ function prepare() {
   if (D.indicators.length) $("field").insertAdjacentHTML("beforeend", D.indicators.map((s, i) => `<option value="${i}">${esc(s)}</option>`).join(""));
   else $("field").style.display = "none";
   const yrs = D.years ? `${D.years[0]}–${D.years[1]}` : "";
-  $("fromYear").textContent = D.years ? D.years[0] : "";
+
   $("sub").textContent = `Find institutions and researchers working on animal welfare science. Built from ${D.papers.toLocaleString("en")} papers (${yrs}), updated ${D.generated}.`;
 }
 
@@ -195,7 +186,7 @@ function instCard(k) {
   const links = [
     r[4] ? `<a href="${esc(r[4])}" target="_blank" rel="noopener">Website</a>` : "",
     r[3] ? `<a href="https://ror.org/${esc(r[3])}" target="_blank" rel="noopener">ROR</a>` : "",
-    `<a href="https://openalex.org/${esc(r[9])}" target="_blank" rel="noopener">OpenAlex</a>`,
+    String(r[9]).startsWith("R") ? "" : `<a href="https://openalex.org/${esc(r[9])}" target="_blank" rel="noopener">OpenAlex</a>`,
     `<button class="linkbtn" data-people="${k}">Show researchers (${nPeople(r)})</button>`,
   ].filter(Boolean).join("");
   return `<div class="card" id="i${k}">
