@@ -663,14 +663,28 @@ def parse_raw_affiliation(raw, countries):
     org = (next((p for p in candidates if UNI.search(p)), None)
            or next((p for p in candidates if ORG_WORDS.search(p)), None)
            or (candidates[0] if candidates else parts[0]))
+    is_first = org == parts[0]
     org = re.sub(r"\s+", " ", org).strip()
+    m = re.search(r"\b(?:at|@)\s+(?:the\s+)?([A-Z].*)$", org)  # "Political Adviser at Eurogroup for Animals"
+    if m and NOT_ORG.search(org[:m.start()] or "x") is None and len(m.group(1)) >= 5:
+        org = m.group(1)
+    org = re.split(r"\s+(?:which|who|that|where)\s+", org)[0].strip(" .")
+    org = re.sub(r"^.*?\bmember of (?:the )?", "", org, flags=re.I)  # "Executive Committee Member of the X"
+    org = re.sub(r"\s*\([^)]*\d[^)]*\)?\s*$", "", org).strip(" -–")  # "(Route du Blanc 41110 ..." address
+    org = re.sub(r"\s*\((?:[^)]*\b(?:france|italy|spain|germany|uk|usa)\b[^)]*)\)\s*$", "", org, flags=re.I).strip()
+    if cc:  # "Eurogroup for Animals Brussels Belgium": drop a trailing country name
+        words = org.split()
+        for n in (3, 2, 1):
+            if len(words) > n and " ".join(words[-n:]).lower() in countries:
+                org = " ".join(words[:-n])
+                break
     if len(org) < 3 or len(org) > 150 or org.lower() in countries or NOT_ORG.search(org):
         return None, cc
     words = set(norm_name(org).split())
     if words and words <= FIELD_WORDS:  # e.g. "Animal Welfare", "Veterinary Science"
         return None, cc
     looks_like_org = ORG_WORDS.search(org) or COMPANY.search(org)
-    if not looks_like_org and not (cc and org == parts[0]):
+    if not looks_like_org and not (cc and is_first):
         return None, cc  # keep plain names only when they lead a text that also gives a country
     return org, cc
 
@@ -758,7 +772,37 @@ def aggregate(cfg):
     for iid, d in list(details.items()) + list(insts_seen.items()):
         if d and d.get("n"):
             name_index.setdefault((norm_name(d["n"]), d.get("c")), iid)
+    for iid, alts in load_json(INST_NAMES, {}).items():  # e.g. "Københavns Universitet"
+        c = (details.get(iid) or insts_seen.get(iid) or {}).get("c")
+        for alt in alts or []:
+            if len(norm_name(alt)) > 4:  # skip short acronyms here: too ambiguous
+                name_index.setdefault((norm_name(alt), c), iid)
     raw_insts = {}   # pseudo id -> {"n":..., "c":...}
+
+    # Pre-pass: names the fallback would create, so that longer variants such as
+    # "Eurogroup for Animals Brussels" fold into "Eurogroup for Animals".
+    canon = {}
+    if use_raw and raw_aff:
+        seen_counts = {}
+        with gzip.open(WORKS, "rt", encoding="utf-8") as f:
+            for line in f:
+                w = json.loads(line)
+                for au in w.get("au") or []:
+                    if au[3]:
+                        continue
+                    for text, _ in (raw_aff.get(w["id"]) or {}).get(au[0]) or []:
+                        org, _cc = parse_raw_affiliation(text, countries)
+                        if org:
+                            k = norm_name(org)
+                            seen_counts[k] = seen_counts.get(k, 0) + 1
+        keys = sorted(seen_counts, key=len)
+        for k in keys:
+            for short_k in keys:
+                if len(short_k) >= len(k):
+                    break
+                if len(short_k.split()) >= 2 and len(short_k) >= 10 and f" {short_k} " in f" {k} ":
+                    canon[k] = canon.get(short_k, short_k)
+                    break
 
     def known(name, cc):
         k = norm_name(name)
@@ -795,7 +839,15 @@ def aggregate(cfg):
                 uni = [m for m in matches if UNI.search((details.get(m) or insts_seen.get(m) or {}).get("n") or "")]
                 out.append((uni or matches)[0])
                 continue
-            rid = "R" + hashlib.sha1(norm_name(org).encode()).hexdigest()[:10]
+            key = canon.get(norm_name(org), norm_name(org))
+            if key != norm_name(org):
+                hit = known(key, cc)  # the shorter name may be a real institution
+                if hit:
+                    out.append(hit)
+                    continue
+            rid = "R" + hashlib.sha1(key.encode()).hexdigest()[:10]
+            if rid in raw_insts and len(org) < len(raw_insts[rid]["n"]):
+                raw_insts[rid]["n"] = org
             ri = raw_insts.setdefault(rid, {"n": org, "c": cc})
             if not ri["c"] and cc:
                 ri["c"] = cc
@@ -898,6 +950,84 @@ def aggregate(cfg):
     def indicator_bits(counts, n_papers):
         return tag_bits(counts, n_papers, ind_bit, "indicator_min_share")
 
+    # ---- merge split profiles of the same person (same name, same institution)
+    if cfg.get("merge_same_name_profiles", True):
+        def name_key(n):
+            t = norm_name(n).split()
+            if len(t) < 2 or len(t[0]) < 2:
+                return None  # initials only ("M. Herskin"): too risky to merge on
+            return f"{t[0]} {t[-1]}"  # first + last name; middle initials ignored
+        groups = {}
+        for aid, a in authors.items():
+            k = name_key(a["n"])
+            if k:
+                groups.setdefault(k, []).append(aid)
+        parent = {}
+
+        def find(x):
+            while parent.get(x, x) != x:
+                x = parent[x]
+            return x
+        n_merged = 0
+        for ids in groups.values():
+            if len(ids) < 2:
+                continue
+            if len({authors[i]["o"] for i in ids if authors[i]["o"]}) > 1:
+                continue  # different ORCIDs: different people with the same name
+            for x in range(len(ids)):
+                for y in range(x + 1, len(ids)):
+                    if set(authors[ids[x]]["i"]) & set(authors[ids[y]]["i"]):
+                        rx, ry = find(ids[x]), find(ids[y])
+                        if rx != ry:
+                            parent[ry] = rx
+        clusters = {}
+        for aid in list(authors):
+            r = find(aid)
+            if r != aid or aid in parent.values():
+                clusters.setdefault(r, []).append(aid)
+        def merge_into(main_id, other_id):
+            main = authors[main_id]
+            o = authors.pop(other_id)
+            main["w"] += o["w"]
+            main["y0"] = min(main["y0"], o["y0"])
+            main["y1"] = max(main["y1"], o["y1"])
+            if o["ny"] > main["ny"]:
+                main["ny"], main["n"] = o["ny"], o["n"]
+            main["o"] = main["o"] or o["o"]
+            for key in ("sp", "ind"):
+                for t, c in o[key].items():
+                    main[key][t] = main[key].get(t, 0) + c
+            for iid, yr in o["i"].items():
+                main["i"][iid] = max(main["i"].get(iid, 0), yr)
+                insts[iid]["authors"].discard(other_id)
+                insts[iid]["authors"].add(main_id)
+            members.setdefault(main_id, {main_id}).update(members.pop(other_id, {other_id}))
+
+        for ids in clusters.values():
+            ids = sorted(set(ids), key=lambda i: -authors[i]["w"])
+            for other_id in ids[1:]:
+                merge_into(ids[0], other_id)
+                n_merged += 1
+        # a profile with no affiliation at all joins the one other profile with
+        # exactly the same full name (if there is exactly one, and ORCIDs agree)
+        by_full = {}
+        for aid, a in authors.items():
+            by_full.setdefault(norm_name(a["n"]), []).append(aid)
+        for full, ids in by_full.items():
+            if len(ids) < 2 or len(full.split()) < 2 or len(full.split()[0]) < 2:
+                continue
+            with_aff = [i for i in ids if authors[i]["i"]]
+            without = [i for i in ids if not authors[i]["i"]]
+            if len(with_aff) != 1 or not without:
+                continue
+            main_id = with_aff[0]
+            for other_id in without:
+                if authors[other_id]["o"] and authors[main_id]["o"] and authors[other_id]["o"] != authors[main_id]["o"]:
+                    continue
+                merge_into(main_id, other_id)
+                n_merged += 1
+        print(f"Merged {n_merged} split researcher profiles with the same name at the same institution")
+
     # ---- which researchers are listed
     min_papers = int(cfg.get("researcher_min_papers") or 1)
     min_focus = float(cfg.get("researcher_min_focus") or 0)
@@ -906,7 +1036,12 @@ def aggregate(cfg):
 
     exempt = int(cfg.get("researcher_focus_exempt_papers") or 0)
 
+    group_rx = re.compile(r"\b(panel|consortium|committee|working group|collaborat\w*|investigators|"
+                          r"network|initiative|task force|study group|no-firstname)\b", re.I)
+
     def keep(aid, a):
+        if cfg.get("exclude_group_authors", True) and group_rx.search(a["n"] or ""):
+            return False  # e.g. "EFSA Panel on Animal Health and Welfare": not a person
         if a["w"] < min_papers:
             return False
         if exempt and a["w"] >= exempt:
@@ -1013,7 +1148,8 @@ FETCH_KEYS = ["work_types", "core_journals", "strong_phrases", "welfare_with_ani
 DISPLAY_KEYS = ["from_year", "species_min_share", "indicator_min_share", "subunit_rollup",
                 "researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers",
                 "species_from_title_first", "hide_empty_institutions", "use_raw_affiliations",
-                "affiliation_check", "affiliation_override"]
+                "affiliation_check", "affiliation_override", "merge_same_name_profiles",
+                "exclude_group_authors"]
 NEW_DISPLAY_KEYS = ["researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers"]  # added 27 Nov 2026
 
 
@@ -1025,7 +1161,7 @@ def fetch_hash(cfg):
     return _hash({k: cfg.get(k) for k in FETCH_KEYS})
 
 
-DISPLAY_VERSION = 2  # raise when the script changes how the directory is assembled
+DISPLAY_VERSION = 4  # raise when the script changes how the directory is assembled
 
 
 def display_hash(cfg):
