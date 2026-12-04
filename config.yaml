@@ -164,6 +164,15 @@ species:
 #                          papers are always listed, whatever their share. This
 #                          protects people whose OpenAlex profile is mixed up
 #                          with someone else's (which inflates their total).
+# Merge researcher profiles that OpenAlex split: same first and last name
+# (middle initials ignored) AND at least one institution in common, and no
+# conflicting ORCIDs. Names given only as initials are never merged.
+merge_same_name_profiles: true
+
+# Leave out "authors" that are committees or groups, not people
+# (e.g. "EFSA Panel on Animal Health and Welfare", "... Consortium").
+exclude_group_authors: true
+
 researcher_min_papers: 2
 researcher_min_focus: 0.25
 researcher_focus_exempt_papers: 5
