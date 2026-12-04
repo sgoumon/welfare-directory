@@ -44,6 +44,11 @@ WORKS = DATA / "works.jsonl.gz"
 INSTS_SEEN = DATA / "institutions_seen.json"
 INST_DETAILS = DATA / "institution_details.json"
 AUTHOR_STATS = DATA / "author_stats.json"
+RAW_AFF = DATA / "raw_affiliations.json.gz"
+INST_NAMES = DATA / "institution_names.json"
+CHECK_CSV = DATA / "affiliation_check.csv"
+CHECK_SAMPLE = DATA / "affiliation_check_sample.csv"
+COUNTRIES = ROOT / "scripts" / "countries.json"
 OUTPUT = ROOT / "docs" / "directory.json"
 
 DEFAULT_BASE = "https://api.openalex.org"
@@ -80,6 +85,20 @@ def load_json(path, default):
     return default
 
 
+def load_json_gz(path, default):
+    if path.exists():
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    return default
+
+
+def save_json_gz(path, obj):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+    tmp.replace(path)
+
+
 def save_json(path, obj):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -103,6 +122,16 @@ def abstract_text(inv):
         for i in idxs:
             pos[i] = word
     return " ".join(pos[i] for i in sorted(pos))
+
+
+def norm_name(name):
+    """Lower-case, accents and punctuation removed, 'the' dropped: for matching names."""
+    import unicodedata
+    t = unicodedata.normalize("NFD", name or "")
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Mn").lower()
+    t = re.sub(r"[^a-z0-9 ]+", " ", t)
+    t = re.sub(r"\bthe\b", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def quote(term):
@@ -482,6 +511,151 @@ def fetch_author_stats(cfg, api):
     save_json(AUTHOR_STATS, stats)
 
 
+def fetch_raw_affiliations(cfg, api):
+    """Affiliation text as printed on each paper, with the institutions OpenAlex
+    matched to it. Needed (a) as a fallback when OpenAlex matched nothing and
+    (b) for the affiliation check. Stored as {paper: {author: [[text, [ids]], ...]}}."""
+    use = cfg.get("use_raw_affiliations", True)
+    check = cfg.get("affiliation_check", True)
+    if not (use or check):
+        return
+    cache = load_json_gz(RAW_AFF, {})
+    min_year = int(cfg.get("from_year") or 0)
+    need = []
+    with gzip.open(WORKS, "rt", encoding="utf-8") as f:
+        for line in f:
+            w = json.loads(line)
+            if min_year and (w.get("y") or 0) and w["y"] < min_year:
+                continue
+            if w["id"] in cache:
+                continue
+            if check or any(not au[3] for au in w.get("au") or []):
+                need.append(w["id"])
+    print(f"Affiliation text: {len(need)} papers to look up", flush=True)
+    try:
+        for i in range(0, len(need), 50):
+            chunk = need[i:i + 50]
+            data = api.get("/works", {"filter": "openalex_id:" + "|".join(chunk), "per-page": 50,
+                                      "select": "id,authorships"})
+            for r in data.get("results") or []:
+                per_author = {}
+                for a in r.get("authorships") or []:
+                    aid = short((a.get("author") or {}).get("id"))
+                    if not aid:
+                        continue
+                    entries = []
+                    for aff in a.get("affiliations") or []:
+                        text = (aff.get("raw_affiliation_string") or "").strip()
+                        if text:
+                            entries.append([text, [short(x) for x in aff.get("institution_ids") or []]])
+                    if not entries:  # older records: only the plain list of strings
+                        entries = [[t, []] for t in (a.get("raw_affiliation_strings") or []) if t and t.strip()]
+                    if entries:
+                        per_author[aid] = entries
+                cache[short(r["id"])] = per_author
+            for wid in chunk:
+                cache.setdefault(wid, {})
+            if (i // 50) % 40 == 0:
+                save_json_gz(RAW_AFF, cache)
+    finally:
+        save_json_gz(RAW_AFF, cache)
+
+
+def fetch_institution_names(cfg, api):
+    """Alternative names and acronyms of institutions (e.g. 'ETH Zürich',
+    'Swiss Federal Institute of Technology Zurich', 'ETHZ'), so the affiliation
+    check does not flag correct matches written differently."""
+    if not cfg.get("affiliation_check", True):
+        return
+    names = load_json(INST_NAMES, {})
+    raw = load_json_gz(RAW_AFF, {})
+    details = load_json(INST_DETAILS, {})
+    wanted = set()
+    for per_author in raw.values():
+        for entries in per_author.values():
+            for _, ids in entries:
+                for iid in ids:
+                    wanted.add(iid)
+                    wanted.update((details.get(iid) or {}).get("l") or [])
+    need = sorted(i for i in wanted if i and i not in names)
+    print(f"Institution alternative names: {len(need)} to fetch", flush=True)
+    try:
+        for i in range(0, len(need), 50):
+            chunk = need[i:i + 50]
+            data = api.get("/institutions", {"filter": "openalex_id:" + "|".join(chunk), "per-page": 50,
+                                             "select": "id,display_name,display_name_acronyms,display_name_alternatives"})
+            for r in data.get("results") or []:
+                names[short(r["id"])] = ([r.get("display_name") or ""] + (r.get("display_name_alternatives") or [])
+                                         + (r.get("display_name_acronyms") or []))
+            for iid in chunk:
+                names.setdefault(iid, [])
+            if (i // 50) % 40 == 0:
+                save_json(INST_NAMES, names)
+    finally:
+        save_json(INST_NAMES, names)
+
+
+GENERIC = set("""university universitat universitaet universite universita universidad universidade uniwersytet
+of the and for de di da del della der des du la le les el y e et und institute institut instituto istituto
+national research center centre centro zentrum college school faculty department sciences science state
+hospital academy foundation agency ministry federal royal technical technology polytechnic""".split())
+
+
+def _tokens(text):
+    return [t for t in norm_name(text).split() if t]
+
+
+def name_in_text(name, text_norm, text_tokens):
+    """Does an institution name plausibly appear in an affiliation text?"""
+    n = norm_name(name)
+    if not n:
+        return False
+    if len(n) >= 3 and (f" {n} " in f" {text_norm} "):
+        return True
+    toks = [t for t in n.split() if t not in GENERIC and len(t) > 1]
+    if not toks:
+        return False
+    hits = sum(1 for t in toks if t in text_tokens)
+    return hits / len(toks) >= 0.5
+
+
+ORG_WORDS = re.compile(r"universit|universidad|universidade|université|universität|università|uniwersytet|"
+                       r"institut|college|hospital|agency|academy|academia|ministry|foundation|fondation|"
+                       r"council|authority|centre|center|centro|zentrum|school|society|association|"
+                       r"organi[sz]ation|service|office|laborator|inrae|cnrs|csiro|fao|efsa|eurogroup", re.I)
+SUBUNIT = re.compile(r"^(dep(t|artment|artamento|artement)?\b|faculty|fakult|division|unit\b|section|chair|"
+                     r"group\b|lab\b|laboratory of|research group|programme|program\b)", re.I)
+NOT_ORG = re.compile(r"^(independent|retired|private|self.employed|freelance|consultant|n/?a$|none$|unaffiliated)", re.I)
+UNI = re.compile(r"universit|universidad|universidade|uniwersytet", re.I)
+
+
+def parse_raw_affiliation(raw, countries):
+    """'Dept of X, University of Y, City, Country' -> ('University of Y', 'CC').
+    Picks the organisation part and the country; departments are skipped."""
+    parts = [p.strip(" .;") for p in re.split(r"[,;]", raw) if p.strip(" .;")]
+    if not parts:
+        return None, None
+    cc = None
+    for p in reversed(parts):
+        key = re.sub(r"[\d\-]+", "", p).strip(" .").lower()
+        words = key.split()
+        for n in (len(words), 3, 2, 1):  # whole segment, or its last words ("8057 Zurich Switzerland")
+            tail = " ".join(words[-n:]) if n <= len(words) else None
+            if tail and tail in countries:
+                cc = countries[tail]
+                break
+        if cc:
+            break
+    candidates = [p for p in parts if not SUBUNIT.match(p) and not re.search(r"\d{3,}", p)]
+    org = (next((p for p in candidates if UNI.search(p)), None)
+           or next((p for p in candidates if ORG_WORDS.search(p)), None)
+           or (candidates[0] if candidates else parts[0]))
+    org = re.sub(r"\s+", " ", org).strip()
+    if len(org) < 3 or len(org) > 150 or org.lower() in countries or NOT_ORG.search(org):
+        return None, cc
+    return org, cc
+
+
 # --------------------------------------------------------------------- aggregate
 
 def load_exclusions():
@@ -521,6 +695,10 @@ def aggregate(cfg):
     ind_bit = {n: 1 << i for i, n in enumerate(indicator_names)}
 
     def info(iid):
+        if iid in raw_insts:
+            r = raw_insts[iid]
+            return {"n": r["n"], "c": r["c"], "l": [iid], "city": None, "ror": None, "web": None,
+                    "lat": None, "lon": None}
         d = details.get(iid) or {}
         s = insts_seen.get(iid) or {}
         return {"n": d.get("n") or s.get("n"), "c": d.get("c") or s.get("c"),
@@ -548,6 +726,60 @@ def aggregate(cfg):
                 continue  # parent already listed on this paper
             out.append(i)
         return out
+
+    # fallback affiliations as printed on the paper (when OpenAlex found no match)
+    use_raw = cfg.get("use_raw_affiliations", True)
+    do_check = cfg.get("affiliation_check", True)
+    override = cfg.get("affiliation_override", False)
+    raw_aff = load_json_gz(RAW_AFF, {}) if (use_raw or do_check) else {}
+    alt_names = load_json(INST_NAMES, {})
+    check_rows, n_checked, n_flagged = [], 0, 0
+    countries = load_json(COUNTRIES, {})
+    name_index = {}  # normalised OpenAlex institution name -> id, to reuse real ones
+    for iid, d in list(details.items()) + list(insts_seen.items()):
+        if d and d.get("n"):
+            name_index.setdefault((norm_name(d["n"]), d.get("c")), iid)
+    raw_insts = {}   # pseudo id -> {"n":..., "c":...}
+
+    def known(name, cc):
+        k = norm_name(name)
+        if cc:
+            return name_index.get((k, cc))
+        hits = [v for (n, c), v in name_index.items() if n == k] if len(k) > 4 else []
+        return hits[0] if len(hits) == 1 else None
+
+    def consistent(iid, text):
+        """True if the text names institution iid (or one of its parents)."""
+        tn = norm_name(text)
+        tt = set(tn.split())
+        for x in [iid] + [a for a in info(iid)["l"] if a != iid]:
+            cand = alt_names.get(x) or [info(x)["n"] or ""]
+            if any(name_in_text(c, tn, tt) for c in cand):
+                return True
+        return False
+
+    def from_raw(wid, aid, texts=None):
+        out = []
+        if texts is None:
+            texts = [e[0] for e in (raw_aff.get(wid) or {}).get(aid) or []]
+        for raw in texts:
+            org, cc = parse_raw_affiliation(raw, countries)
+            if not org:
+                continue
+            # 1) a part of the text (or two neighbouring parts, e.g. "University of
+            #    California, Davis") that is the exact name of an OpenAlex institution
+            parts = [p.strip(" .;") for p in re.split(r"[,;]", raw) if p.strip(" .;")]
+            tries = [f"{parts[i]}, {parts[i + 1]}" for i in range(len(parts) - 1)] + parts
+            matches = [m for m in (known(t, cc) for t in tries) if m]
+            if matches:
+                # prefer a university, then the first match
+                uni = [m for m in matches if UNI.search((details.get(m) or insts_seen.get(m) or {}).get("n") or "")]
+                out.append((uni or matches)[0])
+                continue
+            rid = "R" + hashlib.sha1(f"{norm_name(org)}|{cc}".encode()).hexdigest()[:10]
+            raw_insts.setdefault(rid, {"n": org, "c": cc})
+            out.append(rid)
+        return list(dict.fromkeys(out))
 
     min_year = int(cfg.get("from_year") or 0)
     insts, authors = {}, {}
@@ -595,7 +827,26 @@ def aggregate(cfg):
                 if y:
                     a["y0"] = min(a["y0"], y)
                     a["y1"] = max(a["y1"], y)
-                for iid in resolve(inst_ids):
+                ids_used, extra = list(inst_ids), []
+                if do_check and inst_ids:
+                    for text, matched in (raw_aff.get(w["id"]) or {}).get(orig) or []:
+                        for iid in matched:
+                            if iid not in inst_ids:
+                                continue
+                            n_checked += 1
+                            if consistent(iid, text):
+                                continue
+                            n_flagged += 1
+                            org, cc = parse_raw_affiliation(text, countries)
+                            check_rows.append([w["id"], w.get("y"), (w.get("t") or "")[:150], name, orig,
+                                               text, info(iid)["n"], iid, org or "", cc or ""])
+                            if override:
+                                ids_used = [i for i in ids_used if i != iid]
+                                extra += from_raw(w["id"], orig, [text])
+                resolved = list(dict.fromkeys(resolve(ids_used) + extra))
+                if not resolved and use_raw and raw_aff:
+                    resolved = from_raw(w["id"], orig)
+                for iid in resolved:
                     inst = insts.setdefault(iid, {"works": set(), "authors": set(), "sp": {}, "ind": {}, "y1": 0})
                     if w["id"] not in inst["works"]:
                         for s in sps:
@@ -655,6 +906,23 @@ def aggregate(cfg):
         hidden = sum(1 for v in insts.values() if not v["listed"])
         insts = {k: v for k, v in insts.items() if v["listed"]}
         print(f"Institutions without listed researchers hidden: {hidden}")
+    if do_check and n_checked:
+        import csv, random
+        head = ["paper", "year", "title", "author", "author_id", "affiliation as written in paper",
+                "institution matched by OpenAlex", "institution_id", "organisation read from text", "country"]
+        with open(CHECK_CSV, "w", newline="", encoding="utf-8") as f:
+            wr = csv.writer(f)
+            wr.writerow(head)
+            wr.writerows(check_rows)
+        rnd = random.Random(1)
+        with open(CHECK_SAMPLE, "w", newline="", encoding="utf-8") as f:
+            wr = csv.writer(f)
+            wr.writerow(["real mistake? (y/n)"] + head)
+            for row in rnd.sample(check_rows, min(100, len(check_rows))):
+                wr.writerow([""] + row)
+        action = "replaced by the text" if override else "kept (affiliation_override is off)"
+        print(f"Affiliation check: {n_flagged} of {n_checked} OpenAlex matches ({n_flagged / n_checked:.1%}) "
+              f"do not appear in the paper's affiliation text; {action}. See data/affiliation_check_sample.csv")
     inst_list = sorted(insts.items(), key=lambda kv: -len(kv[1]["works"]))
     inst_index = {iid: k for k, (iid, _) in enumerate(inst_list)}
     out_inst = []
@@ -721,7 +989,8 @@ FETCH_KEYS = ["work_types", "core_journals", "strong_phrases", "welfare_with_ani
               "species_not", "max_results_per_query"]
 DISPLAY_KEYS = ["from_year", "species_min_share", "indicator_min_share", "subunit_rollup",
                 "researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers",
-                "species_from_title_first", "hide_empty_institutions"]
+                "species_from_title_first", "hide_empty_institutions", "use_raw_affiliations",
+                "affiliation_check", "affiliation_override"]
 NEW_DISPLAY_KEYS = ["researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers"]  # added 27 Nov 2026
 
 
@@ -800,6 +1069,8 @@ def main():
                     return 1
                 try:
                     fetch_author_stats(cfg, api)
+                    fetch_raw_affiliations(cfg, api)
+                    fetch_institution_names(cfg, api)
                 except BudgetExhausted as e:
                     print(f"Paused: {e}. The current directory stays online; the next run will continue.")
                     return 0
@@ -812,7 +1083,7 @@ def main():
         fresh = True
     if fresh:
         print("Starting a fresh build")
-        for p in (WORKS, INSTS_SEEN):
+        for p in (WORKS, INSTS_SEEN, RAW_AFF):
             if p.exists():
                 p.unlink()
         state = new_state(cfg)
@@ -829,6 +1100,8 @@ def main():
             return 0
         fetch_institution_details(api, load_json(INSTS_SEEN, {}))
         fetch_author_stats(cfg, api)
+        fetch_raw_affiliations(cfg, api)
+        fetch_institution_names(cfg, api)
     except BudgetExhausted as e:
         print(f"Paused: {e}. Progress saved; the next run will continue. Cost this run: ${api.spent:.3f}")
         return 0
