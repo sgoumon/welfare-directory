@@ -201,3 +201,17 @@ subunit_rollup: when_parent_present
 # Safety: stop if a query returns more works than this (it usually means
 # the query was not understood and OpenAlex ignored the filter).
 max_results_per_query: 150000
+
+# When OpenAlex could not match an author's affiliation to an institution,
+# use the affiliation text printed on the paper instead (shown on the page as
+# "name as written in papers"). Set to false to switch off.
+use_raw_affiliations: true
+
+# Affiliation check: compares each institution OpenAlex matched with the
+# affiliation text printed on the paper (using the institution's alternative
+# names and acronyms too). Results: data/affiliation_check_sample.csv (100
+# random flagged cases to judge) and data/affiliation_check.csv (all of them).
+affiliation_check: true
+# If the check shows that OpenAlex often gets it wrong, set this to true: for
+# flagged cases the organisation is then taken from the paper's text instead.
+affiliation_override: false

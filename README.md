@@ -78,6 +78,18 @@ Researchers can also fix their own OpenAlex profile by claiming it at openalex.o
 is always listed, which also protects mixed-up profiles). Institutions always count all papers. Changing these
 does not need a new fetch.
 
+## Affiliations
+
+- Institutions come from OpenAlex's matching of each author's affiliation to an organisation. This merges different
+  spellings and languages of the same institution (e.g. "ETH Zürich", "Swiss Federal Institute of Technology Zurich").
+- **Fallback** (`use_raw_affiliations`): when OpenAlex matched nothing, the organisation is read from the affiliation text
+  printed on the paper (departments, addresses and postcodes are skipped; known names are reused).
+- **Check** (`affiliation_check`): every OpenAlex match is compared with the paper's affiliation text, using the
+  institution's alternative names and acronyms. Flagged cases are written to `data/affiliation_check_sample.csv`
+  (100 random cases, with a column to mark real mistakes) and `data/affiliation_check.csv` (all). The run log prints the share.
+- **Override** (`affiliation_override`, off by default): when switched on, flagged matches are replaced by the
+  organisation read from the text. Switch it on only if the sample shows that most flags are real mistakes.
+
 ## Files
 
 | File | Purpose |
