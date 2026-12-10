@@ -91,6 +91,10 @@ const PAGE = 30;
 let D = null, view = "inst", shown = PAGE, regionName = c => c;
 const $ = id => document.getElementById(id);
 const norm = s => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+// words separated by single spaces, with a leading space: " kris descovich university of queensland"
+const wkey = s => " " + norm(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const qterms = () => wkey($("q").value).split(" ").filter(Boolean);
+const startsWord = (key, t) => key.includes(" " + t);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 try { const dn = new Intl.DisplayNames(["en"], { type: "region" }); regionName = c => { try { return dn.of(c) || c; } catch (e) { return c; } }; } catch (e) {}
@@ -107,7 +111,7 @@ function speciesList(bits) {
 
 function prepare() {
   // institutions: [name, city, country, ror, web, papers, researchers, sp, last, oa, lat, lon]
-  D.inst.forEach(r => { r.key = norm([r[0], r[1], regionName(r[2]), r[2]].join(" ")); r.people = []; r.nCur = 0; });
+  D.inst.forEach(r => { r.key = wkey([r[0], r[1], regionName(r[2]), r[2]].join(" ")); r.people = []; r.nCur = 0; });
   // researchers: [name, orcid, papers, y0, y1, [[inst idx, last year there], ...], sp, oa]
   const nm = i => D.inst[i] ? D.inst[i][0] : "";
   const ccOf = i => D.inst[i] && D.inst[i][2];
@@ -115,8 +119,9 @@ function prepare() {
     const aff = r[5];
     const top = aff.length ? Math.max(...aff.map(a => a[1])) : 0;
     r.cur = aff.filter(a => a[1] === top).map(a => a[0]);   // latest affiliation(s)
-    r.keyAll = norm([r[0], ...aff.map(a => nm(a[0]))].join(" "));
-    r.keyCur = norm([r[0], ...r.cur.map(nm)].join(" "));
+    r.keyName = wkey(r[0]);
+    r.keyAll = wkey([r[0], ...aff.map(a => nm(a[0]))].join(" "));
+    r.keyCur = wkey([r[0], ...r.cur.map(nm)].join(" "));
     r.ccAll = new Set(aff.map(a => ccOf(a[0])));
     r.ccCur = new Set(r.cur.map(ccOf));
     aff.forEach(([i, y]) => {
@@ -141,7 +146,7 @@ const latestOnly = () => $("latest").checked;
 const nPeople = r => latestOnly() ? r.nCur : r[6];
 
 function filtered() {
-  const terms = norm($("q").value).split(/\s+/).filter(Boolean);
+  const terms = qterms();
   const cc = $("country").value, sp = $("species").value === "" ? null : 1 << Number($("species").value);
   const fd = $("field").value === "" ? null : 1 << Number($("field").value);
   const rows = view === "inst" ? D.inst : D.res;
@@ -149,7 +154,7 @@ function filtered() {
   for (let k = 0; k < rows.length; k++) {
     const r = rows[k];
     const key = view === "inst" ? r.key : (latestOnly() ? r.keyCur : r.keyAll);
-    if (terms.length && !terms.every(t => key.includes(t))) continue;
+    if (terms.length && !terms.every(t => startsWord(key, t))) continue;
     if (sp !== null && !((view === "inst" ? r[7] : r[6]) & sp)) continue;
     if (fd !== null && !(((view === "inst" ? r[12] : r[8]) || 0) & fd)) continue;
     if (cc && (view === "inst" ? r[2] !== cc : !(latestOnly() ? r.ccCur : r.ccAll).has(cc))) continue;
@@ -158,17 +163,24 @@ function filtered() {
   const sort = $("sort").value;
   if (sort === "name") out.sort((a, b) => rows[a][0].localeCompare(rows[b][0]));
   else if (sort === "recent") out.sort((a, b) => (view === "inst" ? rows[b][8] - rows[a][8] : rows[b][4] - rows[a][4]) || rows[b][view === "inst" ? 5 : 2] - rows[a][view === "inst" ? 5 : 2]);
-  // default order (most papers) is how the data file is already sorted
+  // default order (most papers) is how the data file is already sorted;
+  // for researchers, people whose NAME matches come before those found via their institution
+  if (view === "res" && terms.length) {
+    const byName = out.filter(k => terms.every(t => startsWord(rows[k].keyName, t)));
+    const rest = out.filter(k => !terms.every(t => startsWord(rows[k].keyName, t)));
+    return byName.concat(rest);
+  }
   return out;
 }
 
 function highlight(text) {
-  const terms = norm($("q").value).split(/\s+/).filter(t => t.length > 1);
+  const terms = qterms().filter(t => t.length > 1);
   let html = esc(text);
   if (!terms.length) return html;
   // highlight only when the text has no accents (keeps positions simple)
   if (norm(text) !== text.toLowerCase()) return html;
-  for (const t of terms) html = html.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig"), "<mark>$1</mark>");
+  for (const t of terms)  // only at the start of a word, like the search itself
+    html = html.replace(new RegExp("(^|[^\\p{L}\\p{N}])(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "giu"), "$1<mark>$2</mark>");
   return html;
 }
 
