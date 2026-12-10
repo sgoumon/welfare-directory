@@ -22,6 +22,7 @@ Only the Python standard library and PyYAML are needed.
 import argparse
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -182,7 +183,7 @@ class OpenAlex:
                     continue
                 body = e.read().decode("utf-8", "replace")[:500]
                 raise RuntimeError(f"HTTP {e.code} for {path}: {body}") from None
-            except (urllib.error.URLError, TimeoutError) as e:
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
                 if attempt < 5:
                     time.sleep(delay)
                     delay *= 2
@@ -239,7 +240,8 @@ def build_queries(cfg, from_year):
     if b_topics:
         indicators = cfg.get("indicators") or {}
         for field in cfg.get("behaviour_fields") or []:
-            terms = indicators.get(field) or []
+            skip = {t.lower() for t in cfg.get("behaviour_exclude_terms") or []}
+            terms = [t for t in indicators.get(field) or [] if t.lower() not in skip]
             for i in range(0, len(terms), 8):
                 add("E", ["title_and_abstract.search:(" + " OR ".join(quote(t) for t in terms[i:i + 8]) + ")",
                           "primary_topic.id:" + b_topics])
@@ -344,6 +346,7 @@ def compact_work(work, clf, kind, insts_seen):
         "sp": clf.tag_species(tag_text),
         "ind": clf.tag_indicators(tag_text),
         "r": kind,
+        "pt": short(((work.get("topics") or [{}])[0] or {}).get("id")),
         "au": authors,
     }
 
@@ -873,6 +876,7 @@ def aggregate(cfg):
         return list(dict.fromkeys(out))
 
     min_year = int(cfg.get("from_year") or 0)
+    e_topics = set((cfg.get("behaviour_topics") or {}).keys())
     insts, authors = {}, {}
     n_works = 0
     years = []
@@ -884,6 +888,8 @@ def aggregate(cfg):
                 continue  # older than from_year in config.yaml
             if w["id"] in excluded:
                 continue  # paper removed via exclude.txt
+            if w.get("r") == "E" and w.get("pt") and w["pt"] not in e_topics:
+                continue  # rule-E paper whose topic was removed from behaviour_topics
             n_works += 1
             if y:
                 years.append(min(y, this_year))  # online-first papers can carry next year's date
@@ -1162,8 +1168,8 @@ def write_sample(n):
 # by re-assembling the directory from papers already collected.
 FETCH_KEYS = ["work_types", "core_journals", "strong_phrases", "welfare_with_animal", "exclusion_phrases",
               "welfare_related_terms", "indicators", "welfare_topics", "topic_match", "animal_terms", "species",
-              "species_not", "max_results_per_query"]
-DISPLAY_KEYS = ["from_year", "species_min_share", "indicator_min_share", "subunit_rollup",
+              "species_not", "max_results_per_query", "rebuild_token"]
+DISPLAY_KEYS = ["behaviour_topics", "from_year", "species_min_share", "indicator_min_share", "subunit_rollup",
                 "researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers",
                 "species_from_title_first", "hide_empty_institutions", "use_raw_affiliations",
                 "affiliation_check", "affiliation_override", "merge_same_name_profiles",
@@ -1181,7 +1187,7 @@ def fetch_hash(cfg):
 
 # Settings that only ADD papers: changing them collects the extra papers
 # without discarding what is already there (removals apply at the next monthly rebuild).
-ADDITIVE_KEYS = ["behaviour_topics", "behaviour_fields"]
+ADDITIVE_KEYS = ["behaviour_topics", "behaviour_fields", "behaviour_exclude_terms"]
 
 
 def additive_hash(cfg):
