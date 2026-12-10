@@ -232,6 +232,17 @@ def build_queries(cfg, from_year):
     for group in d_groups:
         add("D", ["title_and_abstract.search:(" + " OR ".join(quote(t) for t in group) + ")",
                   ("primary_topic.id:" if primary else "topics.id:") + topics])
+
+    # RULE E: behavioural / cognitive indicators in papers whose main topic is a
+    # species or husbandry topic (e.g. horse behaviour papers that never say "welfare")
+    b_topics = "|".join((cfg.get("behaviour_topics") or {}).keys())
+    if b_topics:
+        indicators = cfg.get("indicators") or {}
+        for field in cfg.get("behaviour_fields") or []:
+            terms = indicators.get(field) or []
+            for i in range(0, len(terms), 8):
+                add("E", ["title_and_abstract.search:(" + " OR ".join(quote(t) for t in terms[i:i + 8]) + ")",
+                          "primary_topic.id:" + b_topics])
     return queries
 
 
@@ -264,7 +275,7 @@ class Classifier:
             if self.exclusion and self.exclusion.search(text):
                 return bool(self.strong and self.strong.search(text))
             return True
-        if kind == "D":
+        if kind in ("D", "E"):
             return True
         return False
 
@@ -745,8 +756,12 @@ def aggregate(cfg):
                 return anc
         return lineage[0] if lineage else iid
 
+    # funding agencies are not employers: never shown as an affiliation
+    funders = set((cfg.get("funding_agencies") or {}).keys())
+    funders |= {iid for iid, dd in details.items() if dd and dd.get("t") == "funder"}
+
     def resolve(inst_ids):
-        ids = [i for i in inst_ids if i not in excluded]
+        ids = [i for i in inst_ids if i not in excluded and i not in funders]
         if rollup == "never":
             return ids
         if rollup == "always":
@@ -836,13 +851,16 @@ def aggregate(cfg):
             matches = [m for m in (known(t, cc) for t in tries) if m]
             if matches:
                 # prefer a university, then the first match
+                matches = [m for m in matches if m not in funders]
+                if not matches:
+                    continue
                 uni = [m for m in matches if UNI.search((details.get(m) or insts_seen.get(m) or {}).get("n") or "")]
                 out.append((uni or matches)[0])
                 continue
             key = canon.get(norm_name(org), norm_name(org))
             if key != norm_name(org):
                 hit = known(key, cc)  # the shorter name may be a real institution
-                if hit:
+                if hit and hit not in funders:
                     out.append(hit)
                     continue
             rid = "R" + hashlib.sha1(key.encode()).hexdigest()[:10]
@@ -1149,7 +1167,7 @@ DISPLAY_KEYS = ["from_year", "species_min_share", "indicator_min_share", "subuni
                 "researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers",
                 "species_from_title_first", "hide_empty_institutions", "use_raw_affiliations",
                 "affiliation_check", "affiliation_override", "merge_same_name_profiles",
-                "exclude_group_authors"]
+                "exclude_group_authors", "funding_agencies"]
 NEW_DISPLAY_KEYS = ["researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers"]  # added 27 Nov 2026
 
 
@@ -1161,7 +1179,16 @@ def fetch_hash(cfg):
     return _hash({k: cfg.get(k) for k in FETCH_KEYS})
 
 
-DISPLAY_VERSION = 4  # raise when the script changes how the directory is assembled
+# Settings that only ADD papers: changing them collects the extra papers
+# without discarding what is already there (removals apply at the next monthly rebuild).
+ADDITIVE_KEYS = ["behaviour_topics", "behaviour_fields"]
+
+
+def additive_hash(cfg):
+    return _hash({k: cfg.get(k) for k in ADDITIVE_KEYS})
+
+
+DISPLAY_VERSION = 5  # raise when the script changes how the directory is assembled
 
 
 def display_hash(cfg):
@@ -1177,7 +1204,8 @@ def rules_hash(cfg):
 
 def new_state(cfg):
     return {"started": now_iso(), "complete": False, "queries": {},
-            "from_year": cfg.get("from_year"), "fetch_hash": fetch_hash(cfg)}
+            "from_year": cfg.get("from_year"), "fetch_hash": fetch_hash(cfg),
+            "additive_hash": additive_hash(cfg)}
 
 
 def make_api(args):
@@ -1221,6 +1249,11 @@ def main():
         if state["fetch_hash"] != fetch_hash(cfg) or lowered:
             print("The search rules in config.yaml have changed: starting a fresh build")
             fresh = True
+        elif state.get("additive_hash", additive_hash({})) != additive_hash(cfg):
+            print("Search rules were added: collecting the additional papers (papers already collected are kept)")
+            state["additive_hash"] = additive_hash(cfg)
+            state["complete"] = False
+            save_json(STATE, state)
     if not fresh and state and state.get("complete"):
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(state["completed_at"])).days
         if age < REFRESH_DAYS:
