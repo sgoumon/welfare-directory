@@ -119,6 +119,37 @@ welfare_topics:
 topic_match: primary
 
 # ---------------------------------------------------------------------
+# RULE E: behavioural and cognitive indicators (lists in "indicators" above)
+# in papers whose MAIN topic is one of these species / husbandry topics.
+# Catches e.g. horse behaviour papers that never use the word "welfare".
+# Adding topics or fields only collects extra papers (no fresh build);
+# removals take effect at the next monthly rebuild.
+# ---------------------------------------------------------------------
+# Topics where farmed, companion and captive animals are studied. Topics on
+# wild-animal ecology (primates, marine mammals, insects, wildlife) and
+# rodent neuroscience are left out on purpose: their behaviour papers are
+# mostly field ecology or neuroscience, not welfare. Welfare papers on those
+# animals are still found by rules B-D (they usually say "welfare").
+behaviour_topics:
+  # horses
+  T10872: Veterinary Equine Medical Research
+  # farmed animals (cattle, pigs, poultry, sheep, goats, ...)
+  T14499: Livestock Farming and Management
+  T13294: Livestock and Poultry Management
+  T12365: Effects of Environmental Stressors on Livestock
+  T10584: Reproductive Physiology in Livestock
+  # rabbits
+  T12674: "Rabbits: Nutrition, Reproduction, Health"
+  # dogs, cats and other companion animals
+  T11214: Human-Animal Interaction Studies
+  T11580: Veterinary Medicine and Surgery
+  # fish, crustaceans, cephalopods
+  T14405: Fisheries and Aquaculture Studies
+  T10450: Aquaculture Nutrition and Growth
+  T12142: Marine Invertebrate Physiology and Ecology
+behaviour_fields: [Behavioural, Cognitive & affective]
+
+# ---------------------------------------------------------------------
 # Words that count as "mentions an animal" for rule B.
 # The species terms below also count.
 # ---------------------------------------------------------------------
@@ -214,6 +245,22 @@ max_results_per_query: 150000
 # When OpenAlex could not match an author's affiliation to an institution,
 # use the affiliation text printed on the paper instead (shown on the page as
 # "name as written in papers"). Set to false to switch off.
+# Funding agencies are not employers: they are never shown as an affiliation
+# (OpenAlex sometimes takes them from a paper, e.g. "VistaMilk SFI Research
+# Centre" -> Science Foundation Ireland). If nothing else is left, the
+# organisation is read from the paper's text. Organisations that also employ
+# researchers (CONICET, Italy's CNR, Medical Research Councils) are NOT listed.
+funding_agencies:
+  I11385950: Conselho Nacional de Desenvolvimento Científico e Tecnológico (CNPq, Brazil)
+  I4210163111: Secretaría de Ciencia, Humanidades, Tecnología e Innovación (Mexico)
+  I168346926: Science Foundation Ireland
+  I4210091013: Fonds de Recherche du Québec – Nature et Technologies
+  I4387155694: Fonds de recherche du Québec
+  I1337719021: Australian Research Council
+  I122879082: Natural Sciences and Engineering Research Council of Canada
+  I4210086920: Ministry of Science, Research and Technology
+  I4210102192: Nieuwegein Fonds
+
 use_raw_affiliations: true
 
 # Affiliation check: compares each institution OpenAlex matched with the
