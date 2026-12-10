@@ -125,29 +125,24 @@ topic_match: primary
 # Adding topics or fields only collects extra papers (no fresh build);
 # removals take effect at the next monthly rebuild.
 # ---------------------------------------------------------------------
-# Topics where farmed, companion and captive animals are studied. Topics on
-# wild-animal ecology (primates, marine mammals, insects, wildlife) and
-# rodent neuroscience are left out on purpose: their behaviour papers are
-# mostly field ecology or neuroscience, not welfare. Welfare papers on those
-# animals are still found by rules B-D (they usually say "welfare").
+# Topics where farmed, horse and companion animals are studied. Broader topics
+# (aquaculture, fisheries, small-animal surgery, reproduction, wild-animal
+# ecology, rodent neuroscience) were tried and brought in mostly genetics,
+# nutrition and clinical papers, so they are left out. Removing a topic here
+# takes effect at the next run without a fresh build.
 behaviour_topics:
-  # horses
   T10872: Veterinary Equine Medical Research
-  # farmed animals (cattle, pigs, poultry, sheep, goats, ...)
   T14499: Livestock Farming and Management
   T13294: Livestock and Poultry Management
   T12365: Effects of Environmental Stressors on Livestock
-  T10584: Reproductive Physiology in Livestock
-  # rabbits
-  T12674: "Rabbits: Nutrition, Reproduction, Health"
-  # dogs, cats and other companion animals
   T11214: Human-Animal Interaction Studies
-  T11580: Veterinary Medicine and Surgery
-  # fish, crustaceans, cephalopods
-  T14405: Fisheries and Aquaculture Studies
-  T10450: Aquaculture Nutrition and Growth
-  T12142: Marine Invertebrate Physiology and Ecology
 behaviour_fields: [Behavioural, Cognitive & affective]
+# Indicator terms too generic for rule E (they matched e.g. "motivated by",
+# fish feeding and nutrition papers). They still count for rule D.
+behaviour_exclude_terms: [motivation, emotions, feeding behaviour, feeding behavior, aggression]
+
+# Change this number to force a complete rebuild from scratch at the next run.
+rebuild_token: 2
 
 # ---------------------------------------------------------------------
 # Words that count as "mentions an animal" for rule B.
