@@ -199,6 +199,13 @@ merge_same_name_profiles: true
 # (e.g. "EFSA Panel on Animal Health and Welfare", "... Consortium").
 exclude_group_authors: true
 
+# Researchers who are always listed if they have at least one matching paper,
+# whatever the filters below say. Use the OpenAlex author ID (A..., from their
+# OpenAlex profile link) or their ORCID. Useful for known welfare researchers
+# whose OpenAlex profile is mixed up with someone else's.
+always_include:
+  A5057169780: Miriam K. Baumgärtner (Agroscope; profile merged with another person)
+
 researcher_min_papers: 2
 researcher_min_focus: 0.25
 researcher_focus_exempt_papers: 5
