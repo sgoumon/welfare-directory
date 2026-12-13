@@ -1063,7 +1063,11 @@ def aggregate(cfg):
     group_rx = re.compile(r"\b(panel|consortium|committee|working group|collaborat\w*|investigators|"
                           r"network|initiative|task force|study group|no-firstname)\b", re.I)
 
+    always = {str(k).rsplit("/", 1)[-1] for k in (cfg.get("always_include") or {})}
+
     def keep(aid, a):
+        if always & (members.get(aid, {aid}) | {aid, a.get("o") or ""}):
+            return True  # named in always_include (needs at least one matching paper)
         if cfg.get("exclude_group_authors", True) and group_rx.search(a["n"] or ""):
             return False  # e.g. "EFSA Panel on Animal Health and Welfare": not a person
         if a["w"] < min_papers:
@@ -1173,7 +1177,7 @@ DISPLAY_KEYS = ["behaviour_topics", "from_year", "species_min_share", "indicator
                 "researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers",
                 "species_from_title_first", "hide_empty_institutions", "use_raw_affiliations",
                 "affiliation_check", "affiliation_override", "merge_same_name_profiles",
-                "exclude_group_authors", "funding_agencies"]
+                "exclude_group_authors", "funding_agencies", "always_include"]
 NEW_DISPLAY_KEYS = ["researcher_min_papers", "researcher_min_focus", "researcher_focus_exempt_papers"]  # added 27 Nov 2026
 
 
@@ -1194,7 +1198,7 @@ def additive_hash(cfg):
     return _hash({k: cfg.get(k) for k in ADDITIVE_KEYS})
 
 
-DISPLAY_VERSION = 5  # raise when the script changes how the directory is assembled
+DISPLAY_VERSION = 6  # raise when the script changes how the directory is assembled
 
 
 def display_hash(cfg):
@@ -1284,7 +1288,7 @@ def main():
         fresh = True
     if fresh:
         print("Starting a fresh build")
-        for p in (WORKS, INSTS_SEEN, RAW_AFF):
+        for p in (WORKS, INSTS_SEEN, RAW_AFF, AUTHOR_STATS):
             if p.exists():
                 p.unlink()
         state = new_state(cfg)
